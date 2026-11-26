@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Órdenes por voz - prueba en PC</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 540px; margin: 0 auto; padding: 20px; background: #f4f6f8; color: #1d2733; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .nota { font-size: 13px; color: #5b6673; margin-bottom: 12px; }
+  .aviso { background: #fff4e5; border: 1px solid #f0c27a; padding: 8px 10px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+  #chat { background: #fff; border-radius: 10px; padding: 12px; min-height: 280px; max-height: 50vh; overflow-y: auto; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .m { margin: 8px 0; padding: 8px 12px; border-radius: 10px; max-width: 85%; line-height: 1.35; white-space: pre-line; }
+  .app { background: #e3eefb; }
+  .vos { background: #dff3e4; margin-left: auto; text-align: right; }
+  #hablar { width: 100%; height: 90px; margin-top: 16px; font-size: 24px; border: 0; border-radius: 12px; background: #1b6ec2; color: #fff; cursor: pointer; }
+  #hablar.escuchando { background: #c62828; }
+  form.fila { display: flex; gap: 8px; margin-top: 10px; }
+  input { flex: 1; padding: 10px; font-size: 15px; border: 1px solid #c9d1da; border-radius: 8px; }
+  form.fila button { padding: 10px 14px; border: 0; border-radius: 8px; background: #5b6673; color: #fff; }
+  #login { background: #fff; padding: 16px; border-radius: 10px; }
+  #login input { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+  #login button { width: 100%; padding: 12px; border: 0; border-radius: 8px; background: #1b6ec2; color: #fff; font-size: 16px; }
+  #loginError { color: #c62828; margin-top: 8px; font-size: 14px; }
+  .salir { background: none; border: 0; color: #1b6ec2; float: right; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Órdenes por voz <small style="font-weight:normal">(prueba en PC)</small></h1>
+<div id="modoPrueba" class="aviso" hidden>Abriste el archivo directo: usa clientes inventados y no graba nada. Para crear órdenes reales abrí <b>iniciar-prueba-voz.bat</b>.</div>
+<div id="modoReal" class="aviso" hidden>Conectado a Action Sales: las órdenes que confirmes <b>se crean de verdad</b>.</div>
+
+<div id="login" hidden>
+  <b>Identificate en Action Sales</b><br><br>
+  <form id="formLogin">
+    <input id="usuario" placeholder="Mail de Action Sales" autocomplete="username">
+    <input id="clave" type="password" placeholder="Contraseña" autocomplete="current-password">
+    <button id="ingresar">Ingresar</button>
+  </form>
+  <div id="loginError"></div>
+</div>
+
+<div id="principal" hidden>
+  <div class="nota">Conectado como <b id="quien"></b> <button class="salir" id="salir">Cerrar sesión</button></div>
+  <div id="chat"></div>
+  <button id="hablar">Hablar</button>
+  <button id="volver" type="button" style="margin-top:8px;width:100%;padding:10px;border:1px solid #1b6ec2;border-radius:10px;background:#fff;color:#1b6ec2;font-size:16px">← Volver al paso anterior</button>
+  <div id="estado" class="nota" style="margin-top:6px;min-height:18px"></div>
+  <form id="escribir" class="fila"><input id="texto" placeholder="…o escribí la respuesta acá"><button>Enviar</button></form>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-z0-9: ]/g, ' ').replace(/\s+/g, ' ').trim();
+
+// ---------- Conexión: real (por el servidor local) o de prueba ----------
+let REAL = location.protocol.startsWith('http');
+let AREA = { nombre: 'Técnica', usaMateriales: true };   // se reemplaza por el área del usuario al iniciar sesión
+async function pedir(url, cuerpo) {
+  const r = await fetch(url, cuerpo ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) } : {});
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { mostrarLogin(); throw new Error(d.error || 'La sesión venció'); }
+  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  return d;
+}
+const FALSOS = ['Ferretería El Tornillo', 'Panadería San Martín', 'Estudio Contable Gómez', 'Gómez Hermanos SRL'].map((n, i) => ({ id: i + 1, nombre: n }));
+let nroFalso = 1000;
+const AS = {
+  buscarClientes: q => REAL ? pedir('/api/clientes?q=' + encodeURIComponent(q)) : Promise.resolve(FALSOS.filter(c => norm(q).split(' ').every(p => norm(c.nombre).includes(p)))),
+  contactos: id => REAL ? pedir('/api/contactos?idCliente=' + id) : Promise.resolve([{ id: 1, nombre: 'María López' }, { id: 2, nombre: 'Juan Pérez' }]),
+  articulos: q => REAL ? pedir('/api/articulos?q=' + encodeURIComponent(q)) : Promise.resolve([{ codigo: 'HIMVA005', descripcion: 'CABLE USB PARA IMPRESORA' }, { codigo: 'HIMVA001', descripcion: 'CABLE DE IMPRESORA' }, { codigo: 'TON001', descripcion: 'TONER HP 85A' }].filter(a => norm(q).split(' ').every(p => norm(a.descripcion).includes(p)))),
+  crearOS: o => REAL ? pedir('/api/os', o) : Promise.resolve({ numero: nroFalso++ + ' (prueba: no se grabó)' }),
+};
+
+// ---------- Horarios ----------
+const NUMS = { un:1, una:1, uno:1, dos:2, tres:3, cuatro:4, cinco:5, seis:6, siete:7, ocho:8, nueve:9, diez:10, once:11, doce:12, trece:13, catorce:14,
+  quince:15, dieciseis:16, diecisiete:17, dieciocho:18, diecinueve:19, veinte:20, veintiuno:21, veintidos:22, veintitres:23, veinticuatro:0,
+  treinta:30, cuarenta:40, cincuenta:50, mediodia:12 };
+const NUM = '\\d{1,2}|veinticuatro|veintitres|veintidos|veintiuno|veinte|diecinueve|dieciocho|diecisiete|dieciseis|quince|catorce|trece|doce|once|diez|nueve|ocho|siete|seis|cinco|cuatro|tres|dos|una|uno|mediodia';
+const RE_HORA = new RegExp(`\\b(${NUM})\\b(?:\\s*[:.]\\s*(\\d{2})|\\s+y\\s+(media|cuarto|(?:${NUM}|treinta|cuarenta|cincuenta)(?:\\s+y\\s+(?:${NUM}))?)|\\s+menos\\s+(cuarto|\\d{1,2}|diez|cinco|veinte))?(?:\\s*(?:hs|horas|h)\\b)?(?:\\s+(?:de\\s+la\\s+)?(manana|tarde|noche))?`, 'g');
+const val = s => /^\d+$/.test(s) ? +s : NUMS[s];
+function extraerHoras(texto) {
+  const res = [];
+  for (const m of norm(texto).matchAll(RE_HORA)) {
+    let h = val(m[1]), min = 0;
+    if (h == null) continue;
+    if (m[2]) min = +m[2];
+    if (m[3]) min = m[3] === 'media' ? 30 : m[3] === 'cuarto' ? 15 : m[3].split(/\s+y\s+/).reduce((a, x) => a + (val(x) || 0), 0);
+    if (m[4]) { h = (h + 23) % 24; min = 60 - (m[4] === 'cuarto' ? 15 : val(m[4]) || 0); }
+    if (m[5] === 'tarde' || m[5] === 'noche') { if (h >= 1 && h <= 11) h += 12; }
+    else if (m[5] === 'manana') { if (h === 12) h = 0; }
+    else if (h >= 1 && h <= 6) h += 12;
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) res.push(h * 60 + min);
+  }
+  return res;
+}
+const hhmm = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+const hhmm2 = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const fechaAr = dias => { const d = new Date(Date.now() + dias * 864e5); return d.toLocaleDateString('sv-SE', { timeZone: 'America/Argentina/Buenos_Aires' }); };
+
+// ---------- Diálogo ----------
+const R = (texto, escuchar = true) => ({ texto, escuchar });
+const ORDINALES = ['primero|primera|uno|una|1', 'segundo|segunda|dos|2', 'tercero|tercera|tres|3', 'cuarto|cuarta|cuatro|4', 'quinto|quinta|cinco|5'];
+const elegirPorNumero = (t, lista) => { const i = ORDINALES.findIndex(o => new RegExp(`\\b(${o})\\b`).test(t)); return i >= 0 && i < lista.length ? lista[i] : null; };
+const esSi = t => /\b(si|dale|ok|okey|confirmo|correcto|perfecto|exacto|ese|esa|crear|creala)\b/.test(t) && !/\b(no)\b/.test(t);
+const esNo = t => /\b(no|cambiar|corregir|otro|otra)\b/.test(t);
+
+let s = {};
+function iniciar() { s = { paso: 'ACCION', manana: false, contactos: [], materiales: [] }; return R('¿Qué querés hacer?'); }
+
+async function procesar(dicho) {
+  const t = norm(dicho);
+  if (/\bcancelar\b/.test(t) || t === 'salir') { s.paso = 'TERMINADO'; return R('Listo, cancelé.', false); }
+  // "volver" / "atrás": solo si es una frase corta, para no confundir un motivo como "volver a instalar la impresora"
+  if (t.split(' ').length <= 3 && /\b(volver|volve|volvamos|atras|anterior|me equivoque)\b/.test(t)) return volver();
+  switch (s.paso) {
+    case 'ACCION':
+      if (/orden|servicio/.test(t)) { s.paso = 'CLIENTE'; return R('Ok, ¿a qué cliente? Si algo sale mal, decí "volver".'); }
+      return R('Por ahora sé crear órdenes de servicio. Decime "orden de servicio" o "cancelar".');
+
+    case 'CLIENTE': {
+      const q = dicho.trim().replace(/^(al cliente|el cliente|a|al|para)\s+/i, '').replace(/[.?!]+$/, '');
+      const enc = await buscarConTolerancia(q);
+      if (!enc.length) return R(`No encontré ningún cliente "${q}". Decime el nombre de nuevo.`);
+      if (enc.length === 1) return elegirCliente(enc[0]);
+      s.candidatos = enc.slice(0, 5); s.paso = 'ELEGIR_CLIENTE';
+      return R(`Encontré ${enc.length > 5 ? 'muchos, te digo los primeros' : 'varios'}: ${s.candidatos.map((c, i) => `${i + 1}, ${c.nombre.replace(/\.$/, "")}`).join('. ')}. ¿Cuál es? Decime el número${enc.length > 5 ? ', o un nombre más completo' : ''}.`);
+    }
+    case 'ELEGIR_CLIENTE': {
+      const el = elegirPorNumero(t, s.candidatos) || s.candidatos.find(c => norm(c.nombre).includes(t));
+      if (el) return elegirCliente(el);
+      s.paso = 'CLIENTE'; return procesar(dicho);   // dijo otro nombre: buscar de nuevo
+    }
+    case 'CONTACTO': {
+      if (esSi(t) && s.sugerido) return elegirContacto(s.sugerido);
+      const el = elegirPorNumero(t, s.opcionesContacto || []);
+      if (el) return elegirContacto(el);
+      const palabras = t.replace(/\b(no|es|el|la|con|contacto)\b/g, ' ').trim().split(' ').filter(p => p.length > 1);
+      if (!palabras.length) return R(`Decime el nombre del contacto.`);
+      const enc = s.contactos.filter(c => palabras.every(p => norm(c.nombre).includes(p)));
+      if (enc.length === 1) return elegirContacto(enc[0]);
+      if (!enc.length) {
+        const algunos = s.contactos.slice(0, 5); s.opcionesContacto = algunos; s.sugerido = null;
+        return R(`No encontré ese contacto. Algunos son: ${algunos.map((c, i) => `${i + 1}, ${c.nombre}`).join('. ')}. Decime el número o el nombre.`);
+      }
+      s.opcionesContacto = enc.slice(0, 5); s.sugerido = null;
+      return R(`Hay varios: ${s.opcionesContacto.map((c, i) => `${i + 1}, ${c.nombre}`).join('. ')}. ¿Cuál?`);
+    }
+    case 'MOTIVO':
+      if (!dicho.trim()) return R('No escuché el motivo. Decímelo de nuevo.');
+      s.motivo = dicho.trim().replace(/^./, c => c.toUpperCase());
+      return siguiente('MODO');
+
+    case 'MODO':
+      if (/remot|conexion|a distancia/.test(t)) s.modo = 'remoto';
+      else if (/presencial|en el cliente|fui|voy|visita/.test(t)) s.modo = 'presencial';
+      else return R('No entendí. ¿Remoto o presencial?');
+      return siguiente('HORARIO');
+
+    case 'HORARIO': {
+      if (/\bmanana\b/.test(t) && !/de la manana/.test(t)) s.manana = true;
+      const hs = extraerHoras(t);
+      if (!hs.length) return R('No entendí el horario. Por ejemplo: de 9 a 11.');
+      s.inicio = hs[0];
+      if (hs.length === 1) { s.paso = 'FIN'; return R(`Empieza a las ${hhmm(s.inicio)}. ¿Y a qué hora termina?`); }
+      s.fin = hs[1]; return despuesDeHorario();
+    }
+    case 'FIN': {
+      const hs = extraerHoras(t);
+      if (!hs.length) return R('No entendí la hora de fin. Decímela de nuevo.');
+      s.fin = hs[0]; return despuesDeHorario();
+    }
+    case 'MATERIALES':
+      if (esNo(t) || /\bninguno\b|sin material/.test(t)) { s.materiales = []; return pedirConfirmacion(); }
+      if (esSi(t) && t.split(' ').length <= 2) { s.paso = 'MATERIAL'; return R('¿Qué material?'); }
+      s.paso = 'MATERIAL'; return procesar(dicho);   // dijo directamente el material
+    case 'MATERIAL': {
+      const q = dicho.trim().replace(/^(un|una|unos|unas|el|la|los|las)\s+/i, '').replace(/[.?!]+$/, '');
+      const enc = await buscarArticulosTolerante(q);
+      if (!enc.length) return R(`No encontré el material "${q}". Decímelo de otra forma, o decí "ninguno".`);
+      if (enc.length === 1) return materialElegido(enc[0]);
+      s.candidatosMat = enc.slice(0, 5); s.paso = 'ELEGIR_MATERIAL';
+      return R(`Encontré: ${s.candidatosMat.map((a, i) => `${i + 1}, ${a.descripcion}`).join('. ')}. ¿Cuál? Decime el número.`);
+    }
+    case 'ELEGIR_MATERIAL': {
+      if (/\bninguno\b/.test(t)) { s.paso = 'MATERIAL'; return R('¿Qué material?'); }
+      const el = elegirPorNumero(t, s.candidatosMat) || s.candidatosMat.find(a => norm(a.descripcion).includes(t));
+      if (el) return materialElegido(el);
+      s.paso = 'MATERIAL'; return procesar(dicho);
+    }
+    case 'CANTIDAD': {
+      const m = /\b(\d+(?:[.,]\d+)?)\b/.exec(t); const w = t.split(' ').map(x => NUMS[x]).find(x => x != null);
+      const n = m ? +m[1].replace(',', '.') : w;
+      if (!n || n <= 0) return R('No entendí la cantidad. Decime un número.');
+      s.materiales.push({ ...s.material, cantidad: n }); s.material = null; s.paso = 'OTRO_MATERIAL';
+      return R(`Anotado: ${n} ${s.materiales.at(-1).descripcion}. ¿Algún otro material?`);
+    }
+    case 'OTRO_MATERIAL':
+      if (esNo(t) || /\bninguno\b|nada mas|eso es todo/.test(t)) return pedirConfirmacion();
+      if (esSi(t) && t.split(' ').length <= 2) { s.paso = 'MATERIAL'; return R('¿Qué material?'); }
+      s.paso = 'MATERIAL'; return procesar(dicho);
+    case 'CONFIRMAR': {
+      if (esSi(t)) {
+        const r = await AS.crearOS({ idCliente: s.cliente.id, idContacto: s.contacto ? s.contacto.id : -1, modo: s.modo, motivo: s.motivo,
+          fecha: fechaAr(s.manana ? 1 : 0), inicio: hhmm2(s.inicio), fin: hhmm2(s.fin), materiales: s.materiales });
+        s.paso = 'TERMINADO'; return R(`Listo, creé la orden de servicio número ${r.numero}.`, false);
+      }
+      if (esNo(t)) { s.paso = 'CORREGIR'; return R('¿Qué querés cambiar? Cliente, contacto, motivo, modo, horario o materiales. O decí "cancelar".'); }
+      return R('¿La creo? Decime sí o no.');
+    }
+    case 'CORREGIR': {
+      const campo = /material/.test(t) ? 'MATERIALES' : /client/.test(t) ? 'CLIENTE' : /contact/.test(t) ? 'CONTACTO' : /motivo|descrip|trabajo/.test(t) ? 'MOTIVO'
+        : /modo|remot|presencial/.test(t) ? 'MODO' : /hora|horario|inicio|fin|tiempo/.test(t) ? 'HORARIO' : null;
+      if (!campo) return R('No entendí. ¿Cliente, contacto, motivo, modo, horario o materiales?');
+      if (campo === 'MATERIALES') { s.materiales = []; s.paso = 'MATERIALES'; return R('Borré los materiales. ¿Lleva materiales?'); }
+      if (campo === 'CONTACTO' && !s.contactos.length) return R('Ese cliente no tiene contactos. ¿Qué otra cosa querés cambiar?');
+      s.corrigiendo = true;
+      if (campo === 'CLIENTE') s.contacto = null;
+      return preguntar(campo);
+    }
+    default: return iniciar();
+  }
+}
+// Si el reconocimiento de voz entendió mal ("plastimex con semifinal"), prueba palabra por palabra
+// (las más largas primero) y sin la última letra ("plastime" encuentra PLASTIMEC).
+async function buscarConTolerancia(q) {
+  let enc = await AS.buscarClientes(q);
+  if (enc.length) return enc;
+  const palabras = norm(q).split(' ').filter(p => p.length >= 4).sort((a, b) => b.length - a.length).slice(0, 3);
+  for (const p of palabras) for (const v of [p, p.slice(0, -1), p.slice(0, -2)]) {
+    if (v.length < 4) continue;
+    enc = await AS.buscarClientes(v);
+    if (enc.length) return enc;
+  }
+  return [];
+}
+function despuesDeHorario() {
+  if (s.fin <= s.inicio) { s.paso = 'HORARIO'; return R('La hora de fin tiene que ser después de la de inicio. Decime el horario de nuevo.'); }
+  if (s.corrigiendo || !AREA.usaMateriales) { s.corrigiendo = false; return pedirConfirmacion(); }   // materiales solo si el área los usa (Técnica)
+  s.paso = 'MATERIALES'; return R('¿Lleva materiales?');
+}
+function materialElegido(a) { s.material = a; s.paso = 'CANTIDAD'; return R(`${a.descripcion}. ¿Cuántos?`); }
+async function buscarArticulosTolerante(q) {
+  let enc = await AS.articulos(q);
+  if (enc.length) return enc;
+  const palabras = norm(q).split(' ').filter(p => p.length >= 4).sort((a, b) => b.length - a.length).slice(0, 3);
+  for (const p of palabras) for (const v of [p, p.slice(0, -1)]) { enc = await AS.articulos(v); if (enc.length) return enc; }
+  return [];
+}
+async function elegirCliente(c) {
+  s.cliente = c;
+  s.contactos = await AS.contactos(c.id);
+  if (!s.contactos.length) { s.contacto = null; return siguiente('MOTIVO', `Cliente ${c.nombre.replace(/\.$/, '')}, no tiene contactos cargados. `); }
+  s.sugerido = s.contactos[0]; s.opcionesContacto = []; s.paso = 'CONTACTO';
+  return R(`Cliente ${c.nombre.replace(/\.$/, '')}. ¿El contacto es ${s.sugerido.nombre}? Decime sí o el nombre de otro.`);
+}
+function elegirContacto(c) { s.contacto = c; return siguiente('MOTIVO', `Contacto ${c.nombre}. `); }
+
+// ---------- Volver y corregir ----------
+const ANTERIOR = { ELEGIR_CLIENTE: 'CLIENTE', CONTACTO: 'CLIENTE', MOTIVO: 'CONTACTO', MODO: 'MOTIVO', HORARIO: 'MODO', FIN: 'HORARIO', MATERIALES: 'HORARIO', MATERIAL: 'MATERIALES', ELEGIR_MATERIAL: 'MATERIAL', CANTIDAD: 'MATERIAL', OTRO_MATERIAL: 'MATERIALES', CONFIRMAR: 'MATERIALES', CORREGIR: 'MATERIALES' };
+function preguntar(paso) {
+  s.paso = paso;
+  switch (paso) {
+    case 'CLIENTE': return R('¿A qué cliente?');
+    case 'CONTACTO':
+      s.sugerido = s.contacto || s.contactos[0]; s.opcionesContacto = [];
+      return R(`¿El contacto es ${s.sugerido.nombre}? Decime sí o el nombre de otro.`);
+    case 'MOTIVO': return R(s.motivo ? `El motivo era: ${s.motivo}. Decime el nuevo motivo.` : 'Decime el motivo de la orden.');
+    case 'MODO': return R('¿Es remoto o presencial?');
+    case 'HORARIO': s.manana = false; return R('¿Hora de inicio y de fin?');
+    case 'MATERIALES': s.materiales = []; return R('¿Lleva materiales?');
+    case 'MATERIAL': return R('¿Qué material?');
+  }
+}
+function volver() {
+  if (!s.paso || s.paso === 'ACCION' || s.paso === 'CLIENTE' || s.paso === 'TERMINADO') { s.paso = 'CLIENTE'; return R('Estamos al principio. ¿A qué cliente?'); }
+  s.corrigiendo = false;
+  let ant = ANTERIOR[s.paso];
+  if (ant === 'MATERIALES' && !AREA.usaMateriales) ant = 'HORARIO';
+  if (ant === 'CONTACTO' && !(s.contactos && s.contactos.length)) ant = 'CLIENTE';
+  return R('Volvemos. ' + preguntar(ant).texto);
+}
+/** Pasa al paso siguiente; si se estaba corrigiendo algo y ya está todo, vuelve directo a la confirmación. */
+function siguiente(paso, prefijo = '') {
+  const completo = s.cliente && (s.contacto || !(s.contactos && s.contactos.length)) && s.motivo && s.modo && s.inicio != null && s.fin != null;
+  if (s.corrigiendo && completo) { s.corrigiendo = false; return pedirConfirmacion(); }
+  const r = preguntar(paso);
+  return R(prefijo + r.texto);
+}
+function pedirConfirmacion() {
+  if (s.fin <= s.inicio) { s.paso = 'HORARIO'; return R('La hora de fin tiene que ser después de la de inicio. Decime el horario de nuevo.'); }
+  s.paso = 'CONFIRMAR';
+  const mats = !AREA.usaMateriales ? '' : s.materiales.length ? `, materiales: ${s.materiales.map(m => `${m.cantidad} ${m.descripcion}`).join(', ')}` : ', sin materiales';
+  return R(`Orden de servicio para ${s.cliente.nombre.replace(/\.$/, '')}${s.contacto ? ', contacto ' + s.contacto.nombre : ''}, motivo: ${s.motivo}, ${s.modo}, ${s.manana ? 'mañana' : 'hoy'} de ${hhmm(s.inicio)} a ${hhmm(s.fin)}${mats}. ¿La creo?`);
+}
+
+// ---------- Pantalla y login ----------
+const chat = $('chat'), btn = $('hablar');
+function agregar(clase, texto) { const d = document.createElement('div'); d.className = 'm ' + clase; d.textContent = texto; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; }
+function mostrarLogin() { $('login').hidden = false; $('principal').hidden = true; }
+function mostrarPrincipal(mail) { $('login').hidden = true; $('principal').hidden = false; $('quien').textContent = mail + (AREA.nombre ? ` · área ${AREA.nombre}` : ''); }
+
+async function arrancar() {
+  if (REAL) {
+    try { const st = await pedir('/api/sesion'); $('modoReal').hidden = false; if (st.area) AREA = st.area; st.conectado ? mostrarPrincipal(st.mail) : mostrarLogin(); return; }
+    catch { REAL = false; }
+  }
+  $('modoPrueba').hidden = false;
+  const u = localStorage.getItem('vozordenes_usuario'); u ? mostrarPrincipal(u) : mostrarLogin();
+}
+$('formLogin').onsubmit = async e => {
+  e.preventDefault(); $('loginError').textContent = ''; $('ingresar').disabled = true; $('ingresar').textContent = 'Ingresando…';
+  const mail = $('usuario').value.trim(), clave = $('clave').value;
+  try {
+    if (!mail || !clave) throw new Error('Completá mail y contraseña');
+    if (REAL) { const r = await pedir('/api/login', { mail, clave }); if (r.area) AREA = r.area; } else localStorage.setItem('vozordenes_usuario', mail);
+    $('clave').value = ''; mostrarPrincipal(mail);
+  } catch (err) { $('loginError').textContent = err.message; }
+  finally { $('ingresar').disabled = false; $('ingresar').textContent = 'Ingresar'; }
+};
+$('salir').onclick = async () => { if (REAL) await pedir('/api/salir').catch(() => {}); localStorage.removeItem('vozordenes_usuario'); mostrarLogin(); };
+
+// ---------- Voz ----------
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, escuchando = false, ultimoHablado = null, timerFallback = null, ocupado = false;
+const setEstado = t => $('estado').textContent = t;
+if (Rec) {
+  rec = new Rec(); rec.lang = 'es-AR'; rec.interimResults = true; rec.continuous = false;
+  rec.onstart = () => { escuchando = true; btn.classList.add('escuchando'); btn.textContent = 'Escuchando… hablá ahora'; setEstado('Micrófono abierto'); };
+  rec.onend = () => {
+    clearTimeout(timerSilencio);
+    if (!tuvoResultado && burbujaParcial) { const t = burbujaParcial.textContent.replace(/ …$/, ''); quitarParcial(); tuvoResultado = true; setTimeout(() => responder(t), 0); }
+    escuchando = false; btn.classList.remove('escuchando');
+    const enDialogo = s.paso && s.paso !== 'TERMINADO';
+    btn.textContent = enDialogo ? 'Responder' : 'Hablar';
+    if (!ocupado) setEstado(enDialogo && !tuvoResultado ? 'El micrófono se cerró. Tocá Responder y hablá.' : '');
+  };
+  // Muestra lo que va entendiendo mientras hablás, y si dejás de hablar ~0,8 s corta solo (Chrome a veces tarda varios segundos).
+  rec.onresult = e => {
+    const r = e.results[e.results.length - 1], texto = r[0].transcript.trim();
+    if (r.isFinal) { clearTimeout(timerSilencio); tuvoResultado = true; quitarParcial(); responder(texto); return; }
+    mostrarParcial(texto);
+    clearTimeout(timerSilencio);
+    timerSilencio = setTimeout(() => { if (escuchando) try { rec.stop(); } catch {} }, 800);
+  };
+  rec.onerror = e => {
+    const msg = { 'no-speech': 'No te escuché. Tocá Responder y hablá.', 'not-allowed': 'El navegador bloqueó el micrófono. Abrí la prueba con iniciar-prueba-voz.bat y tocá Permitir, o escribí abajo.',
+      'audio-capture': 'No encontré un micrófono en la PC.', 'network': 'El reconocimiento de voz necesita internet y falló. Probá de nuevo o escribí abajo.', 'aborted': '' }[e.error] ?? ('Error del reconocimiento de voz: ' + e.error);
+    if (msg) agregar('app', msg);
+  };
+} else btn.textContent = 'Empezar (este navegador no tiene voz: escribí abajo)';
+
+let tuvoResultado = false, timerSilencio = null, burbujaParcial = null;
+function mostrarParcial(t) {
+  if (!burbujaParcial) { burbujaParcial = document.createElement('div'); burbujaParcial.className = 'm vos'; burbujaParcial.style.opacity = '.6'; chat.appendChild(burbujaParcial); }
+  burbujaParcial.textContent = t + ' …'; chat.scrollTop = chat.scrollHeight;
+}
+function quitarParcial() { if (burbujaParcial) burbujaParcial.remove(); burbujaParcial = null; }
+function escuchar() {
+  clearTimeout(timerFallback);
+  if (!rec || escuchando) return;
+  tuvoResultado = false;
+  try { rec.start(); } catch (e) {
+    // quedó a medio cerrar: se aborta y se reintenta
+    try { rec.abort(); } catch {}
+    setTimeout(() => { try { rec.start(); } catch (e2) { setEstado('No pude abrir el micrófono: ' + e2.message + '. Tocá Responder.'); } }, 300);
+  }
+}
+// Abre el micrófono recién cuando la PC terminó de hablar (si no, se escucha a sí misma o se corta).
+function escucharCuandoTermine(intentos = 0) {
+  clearTimeout(timerFallback);
+  if (speechSynthesis.speaking && intentos < 120) { timerFallback = setTimeout(() => escucharCuandoTermine(intentos + 1), 200); return; }
+  timerFallback = setTimeout(escuchar, 80);
+}
+function decir(r) {
+  agregar('app', r.texto);
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(r.texto); u.lang = 'es-AR'; u.rate = 1.2;
+  const voz = speechSynthesis.getVoices().find(v => v.lang.startsWith('es')); if (voz) u.voice = voz;
+  ultimoHablado = u;   // Chrome pierde el evento onend si no se guarda una referencia
+  u.onend = () => { if (r.escuchar) escucharCuandoTermine(); };
+  speechSynthesis.speak(u);
+  clearTimeout(timerFallback);
+  if (r.escuchar) timerFallback = setTimeout(() => escucharCuandoTermine(), 700);   // por si onend nunca llega
+}
+async function responder(texto) {
+  agregar('vos', texto);
+  ocupado = true; setEstado(REAL ? 'Consultando Action Sales…' : '');
+  let r;
+  try { r = await procesar(texto); } catch (e) { r = R(`Hubo un problema con Action Sales: ${e.message}. Probá de nuevo.`, s.paso !== 'TERMINADO'); }
+  ocupado = false; setEstado('');
+  decir(r);
+}
+$('volver').onclick = () => { if (!s.paso || s.paso === 'TERMINADO') return; if (rec) try { rec.abort(); } catch {} ; agregar('vos', 'volver'); decir(volver()); };
+btn.onclick = () => {
+  if (escuchando) { rec.stop(); return; }
+  if (!s.paso || s.paso === 'TERMINADO') { chat.innerHTML = ''; decir(iniciar()); }
+  else { speechSynthesis.cancel(); escuchar(); }
+};
+$('escribir').onsubmit = e => { e.preventDefault(); const t = $('texto').value.trim(); if (!t) return; $('texto').value = ''; if (rec) try { rec.abort(); } catch {} ; if (!s.paso || s.paso === 'TERMINADO') { chat.innerHTML = ''; iniciar(); } responder(t); };
+arrancar();
+</script>
+</body>
+</html>

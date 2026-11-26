@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+prueba-pc/sesion.json
+prueba-pc/login-debug.html

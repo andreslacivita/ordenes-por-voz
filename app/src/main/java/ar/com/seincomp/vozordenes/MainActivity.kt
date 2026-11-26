@@ -1,0 +1,147 @@
+package ar.com.seincomp.vozordenes
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import ar.com.seincomp.vozordenes.databinding.ActivityMainBinding
+import ar.com.seincomp.vozordenes.voz.Conversacion
+import ar.com.seincomp.vozordenes.voz.Respuesta
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var b: ActivityMainBinding
+    private lateinit var tts: TextToSpeech
+    private lateinit var reconocedor: SpeechRecognizer
+    private val conversacion by lazy { Conversacion(App.actionSales(this)) }
+    private val español = Locale("es", "AR")
+    private var escucharAlTerminar = false
+
+    private val pedirMicrofono =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            if (ok) empezar() else agregar("App", "Necesito permiso de micrófono para escucharte.")
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val credenciales = Credenciales(this)
+        if (!credenciales.guardadas) {
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+            return
+        }
+        b = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        b.saludo.text = "Conectado como ${credenciales.usuario}"
+
+        tts = TextToSpeech(this) { estado ->
+            if (estado == TextToSpeech.SUCCESS) { tts.language = español; tts.setSpeechRate(1.15f) }
+        }
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            @Deprecated("Deprecated in Java") override fun onError(id: String?) {}
+            override fun onDone(id: String?) {
+                if (escucharAlTerminar) runOnUiThread { escuchar() }
+            }
+        })
+
+        reconocedor = SpeechRecognizer.createSpeechRecognizer(this)
+        reconocedor.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(r: Bundle) {
+                val dicho = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                b.hablar.isEnabled = true
+                if (dicho.isBlank()) { decir(Respuesta("No te escuché. ¿Me lo repetís?")); return }
+                responder(dicho)
+            }
+            override fun onError(error: Int) {
+                b.hablar.isEnabled = true
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    decir(Respuesta("No te escuché. ¿Me lo repetís?"))
+                else agregar("App", "Error del reconocimiento de voz ($error). Apretá Hablar de nuevo.")
+            }
+            override fun onReadyForSpeech(p: Bundle?) { b.hablar.text = "Escuchando…" }
+            override fun onEndOfSpeech() { b.hablar.text = getString(R.string.hablar) }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(v: Float) {}
+            override fun onBufferReceived(p: ByteArray?) {}
+            override fun onPartialResults(p: Bundle?) {
+                // muestra lo que va entendiendo mientras hablás
+                p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
+                    ?.let { b.hablar.text = "$it …" }
+            }
+            override fun onEvent(t: Int, p: Bundle?) {}
+        })
+
+        b.hablar.setOnClickListener {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) empezar()
+            else pedirMicrofono.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        b.volver.setOnClickListener {
+            reconocedor.cancel(); tts.stop(); b.hablar.isEnabled = true; b.hablar.text = getString(R.string.hablar)
+            if (b.conversacion.text.isNotEmpty()) responder("volver")
+        }
+        b.cerrarSesion.setOnClickListener {
+            credenciales.borrar()
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+        }
+    }
+
+    private fun responder(dicho: String) {
+        agregar("Vos", dicho)
+        lifecycleScope.launch {
+            val respuesta = try {
+                conversacion.procesar(dicho)
+            } catch (e: Exception) {
+                Respuesta("Hubo un problema con Action Sales: ${e.message}. Probá de nuevo.")
+            }
+            decir(respuesta)
+        }
+    }
+
+    private fun empezar() {
+        if (conversacion.enCurso) { tts.stop(); escuchar(); return }   // en medio del diálogo, el botón vuelve a escuchar
+        b.conversacion.text = ""
+        decir(conversacion.iniciar())
+    }
+
+    private fun decir(r: Respuesta) {
+        agregar("App", r.texto)
+        escucharAlTerminar = r.escuchar
+        tts.speak(r.texto, TextToSpeech.QUEUE_FLUSH, null, "r${System.nanoTime()}")
+    }
+
+    private fun escuchar() {
+        b.hablar.isEnabled = false
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-AR")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // cortar rápido cuando dejás de hablar
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+        }
+        reconocedor.startListening(intent)
+    }
+
+    private fun agregar(quien: String, texto: String) {
+        b.conversacion.append("$quien: $texto\n\n")
+        b.scroll.post { b.scroll.fullScroll(android.view.View.FOCUS_DOWN) }
+    }
+
+    override fun onDestroy() {
+        if (::tts.isInitialized) tts.shutdown()
+        if (::reconocedor.isInitialized) reconocedor.destroy()
+        super.onDestroy()
+    }
+}

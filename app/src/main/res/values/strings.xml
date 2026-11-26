@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Órdenes por voz</string>
+    <string name="usuario">Mail de Action Sales</string>
+    <string name="clave">Contraseña</string>
+    <string name="ingresar">Ingresar</string>
+    <string name="hablar">Hablar</string>
+    <string name="cerrar_sesion">Cerrar sesión</string>
+</resources>
