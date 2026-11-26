@@ -2,6 +2,8 @@ name: Compilar APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -12,7 +14,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.11.1' }
       - run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - run: cp app/build/outputs/apk/debug/app-debug.apk ordenes-por-voz.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ordenes-por-voz-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ordenes-por-voz.apk
+      # Publica el APK en la release "ultima": se baja desde el celular con
+      # https://github.com/<usuario>/ordenes-por-voz/releases/latest/download/ordenes-por-voz.apk
+      - if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ultima --yes --cleanup-tag || true
+          gh release create ultima ordenes-por-voz.apk --title "Última versión" --notes "APK compilado de ${GITHUB_SHA::7}" --latest
