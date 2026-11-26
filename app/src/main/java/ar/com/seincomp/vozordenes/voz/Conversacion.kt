@@ -46,6 +46,7 @@ class Conversacion(
 
     /** true mientras hay una orden a medio cargar. */
     val enCurso: Boolean get() = paso != Paso.ACCION && paso != Paso.TERMINADO
+    val terminado: Boolean get() = paso == Paso.TERMINADO
 
     private val fmt = DateTimeFormatter.ofPattern("H:mm")
     private val ordinales = listOf("primero|primera|uno|una|1", "segundo|segunda|dos|2", "tercero|tercera|tres|3", "cuarto|cuarta|cuatro|4", "quinto|quinta|cinco|5")

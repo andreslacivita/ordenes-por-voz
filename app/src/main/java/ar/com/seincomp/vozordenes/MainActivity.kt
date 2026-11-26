@@ -86,6 +86,22 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) empezar()
             else pedirMicrofono.launch(Manifest.permission.RECORD_AUDIO)
         }
+        // escribir en vez de hablar, por si no entiende lo que decís
+        val enviarTexto = {
+            val t = b.texto.text.toString().trim()
+            if (t.isNotEmpty()) {
+                b.texto.setText("")
+                reconocedor.cancel(); tts.stop(); escucharAlTerminar = false
+                b.hablar.isEnabled = true; b.hablar.text = getString(R.string.hablar)
+                if (b.conversacion.text.isEmpty()) agregar("App", conversacion.iniciar().texto)
+                else if (conversacion.terminado) { b.conversacion.text = ""; agregar("App", conversacion.iniciar().texto) }
+                responder(t)
+            }
+        }
+        b.enviar.setOnClickListener { enviarTexto() }
+        b.texto.setOnEditorActionListener { _, accion, _ ->
+            if (accion == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) { enviarTexto(); true } else false
+        }
         b.volver.setOnClickListener {
             reconocedor.cancel(); tts.stop(); b.hablar.isEnabled = true; b.hablar.text = getString(R.string.hablar)
             if (b.conversacion.text.isNotEmpty()) responder("volver")
