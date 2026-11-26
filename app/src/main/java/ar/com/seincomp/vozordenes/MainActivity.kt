@@ -12,6 +12,8 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import ar.com.seincomp.vozordenes.databinding.ActivityMainBinding
 import ar.com.seincomp.vozordenes.voz.Conversacion
@@ -42,6 +44,25 @@ class MainActivity : AppCompatActivity() {
         }
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        // Android 15 dibuja la app debajo de las barras y del teclado: dejamos lugar
+        // para que el campo de texto quede arriba del teclado y se pueda escribir
+        val pad = b.root.paddingLeft
+        ViewCompat.setOnApplyWindowInsetsListener(b.root) { v, insets ->
+            val barras = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val teclado = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val tecladoAbierto = insets.isVisible(WindowInsetsCompat.Type.ime())
+            v.setPadding(pad + barras.left, pad + barras.top, pad + barras.right,
+                pad + maxOf(barras.bottom, teclado.bottom))
+            // con el teclado abierto achicamos el botón Hablar para que entre todo
+            b.hablar.layoutParams = b.hablar.layoutParams.apply {
+                height = ((if (tecladoAbierto) 56 else 120) * resources.displayMetrics.density).toInt()
+            }
+            if (tecladoAbierto) b.scroll.post { b.scroll.fullScroll(android.view.View.FOCUS_DOWN) }
+            insets
+        }
+        b.texto.setOnFocusChangeListener { _, conFoco ->
+            if (conFoco) { reconocedor.cancel(); tts.stop(); escucharAlTerminar = false }
+        }
         b.saludo.text = "Conectado como ${credenciales.usuario}"
 
         tts = TextToSpeech(this) { estado ->
