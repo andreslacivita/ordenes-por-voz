@@ -114,8 +114,7 @@ class MainActivity : AppCompatActivity() {
                 b.texto.setText("")
                 reconocedor.cancel(); tts.stop(); escucharAlTerminar = false
                 b.hablar.isEnabled = true; b.hablar.text = getString(R.string.hablar)
-                if (b.conversacion.text.isEmpty()) agregar("App", conversacion.iniciar().texto)
-                else if (conversacion.terminado) { b.conversacion.text = ""; agregar("App", conversacion.iniciar().texto) }
+                if (b.conversacion.text.isEmpty() || conversacion.terminado) { b.conversacion.text = ""; agregar("App", conversacion.iniciar().texto) }
                 responder(t)
             }
         }
@@ -134,11 +133,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun responder(dicho: String) {
+    private fun responder(dicho: String, opcion: Int? = null) {
+        mostrarOpciones(emptyList())
         agregar("Vos", dicho)
         lifecycleScope.launch {
             val respuesta = try {
-                conversacion.procesar(dicho)
+                if (opcion != null) conversacion.elegir(opcion) else conversacion.procesar(dicho)
             } catch (e: Exception) {
                 Respuesta("Hubo un problema con Action Sales: ${e.message}. Probá de nuevo.")
             }
@@ -152,8 +152,32 @@ class MainActivity : AppCompatActivity() {
         decir(conversacion.iniciar())
     }
 
+    /** Muestra abajo del botón Hablar las opciones para tocar. */
+    private fun mostrarOpciones(opciones: List<String>) {
+        b.opciones.removeAllViews()
+        b.opcionesScroll.visibility = if (opciones.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+        opciones.forEachIndexed { i, texto ->
+            val boton = com.google.android.material.button.MaterialButton(this, null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = texto
+                isAllCaps = false
+                textSize = 16f
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                setOnClickListener {
+                    reconocedor.cancel(); tts.stop(); escucharAlTerminar = false
+                    b.hablar.isEnabled = true; b.hablar.text = getString(R.string.hablar)
+                    responder(texto, i)
+                }
+            }
+            b.opciones.addView(boton, android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        b.opcionesScroll.scrollTo(0, 0)
+    }
+
     private fun decir(r: Respuesta) {
         agregar("App", r.texto)
+        mostrarOpciones(r.opciones)
         escucharAlTerminar = r.escuchar
         tts.speak(r.texto, TextToSpeech.QUEUE_FLUSH, null, "r${System.nanoTime()}")
     }

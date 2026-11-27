@@ -13,7 +13,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** Lo que la app tiene que decir, y si después tiene que seguir escuchando. */
-data class Respuesta(val texto: String, val escuchar: Boolean = true)
+/** opciones: lo que la pantalla muestra como botones para tocar (clientes, contactos, sí/no…). */
+data class Respuesta(val texto: String, val escuchar: Boolean = true, val opciones: List<String> = emptyList())
 
 /**
  * Diálogo por voz para crear una orden de servicio (sin ticket):
@@ -43,11 +44,14 @@ class Conversacion(
     private val materiales = mutableListOf<Material>()
     private var candidatosMat: List<Articulo> = emptyList()
     private var articulo: Articulo? = null
+    private var opcionesActuales: List<String> = emptyList()
+    private var camposCorregir: List<String> = emptyList()
 
     /** true mientras hay una orden a medio cargar. */
     val enCurso: Boolean get() = paso != Paso.ACCION && paso != Paso.TERMINADO
     val terminado: Boolean get() = paso == Paso.TERMINADO
 
+    private val siNo = listOf("Sí", "No")
     private val fmt = DateTimeFormatter.ofPattern("H:mm")
     private val ordinales = listOf("primero|primera|uno|una|1", "segundo|segunda|dos|2", "tercero|tercera|tres|3", "cuarto|cuarta|cuatro|4", "quinto|quinta|cinco|5")
 
@@ -57,10 +61,24 @@ class Conversacion(
         contacto = null; motivo = null; modo = null; inicio = null; fin = null; corrigiendo = false
         materiales.clear(); candidatosMat = emptyList(); articulo = null
         dia = hoy()
-        return Respuesta("¿Qué querés hacer?")
+        return recordar(Respuesta("¿Qué querés hacer?", opciones = listOf("Orden de servicio")))
     }
 
-    suspend fun procesar(dicho: String): Respuesta {
+    private fun recordar(r: Respuesta): Respuesta { opcionesActuales = r.opciones; return r }
+
+    suspend fun procesar(dicho: String): Respuesta = recordar(procesarTexto(dicho))
+
+    /** El usuario tocó la opción número [i] de la pantalla. */
+    suspend fun elegir(i: Int): Respuesta = recordar(
+        when (paso) {
+            Paso.ELEGIR_CLIENTE -> candidatos.getOrNull(i)?.let { clienteElegido(it) }
+            Paso.CONTACTO -> opcionesContacto.getOrNull(i)?.let { contactoElegido(it) }
+            Paso.ELEGIR_MATERIAL -> candidatosMat.getOrNull(i)?.let { materialElegido(it) }
+            else -> null
+        } ?: procesarTexto(opcionesActuales.getOrElse(i) { "" })
+    )
+
+    private suspend fun procesarTexto(dicho: String): Respuesta {
         val t = Horarios.normalizar(dicho).replace(Regex("[^a-z0-9: ]"), " ").replace(Regex("\\s+"), " ").trim()
         if (Regex("\\bcancelar\\b").containsMatchIn(t) || t == "salir") {
             paso = Paso.TERMINADO
@@ -104,7 +122,7 @@ class Conversacion(
             paso = Paso.CLIENTE
             Respuesta("Ok, ¿a qué cliente? Si algo sale mal, decí \"volver\".")
         } else {
-            Respuesta("Por ahora sé crear órdenes de servicio. Decime \"orden de servicio\" o \"cancelar\".")
+            Respuesta("Por ahora sé crear órdenes de servicio. Decime \"orden de servicio\" o \"cancelar\".", opciones = listOf("Orden de servicio"))
         }
 
     private fun <T> porNumero(t: String, lista: List<T>): T? =
@@ -119,11 +137,12 @@ class Conversacion(
             encontrados.isEmpty() -> Respuesta("No encontré ningún cliente \"$texto\". Decime el nombre de nuevo.")
             encontrados.size == 1 -> clienteElegido(encontrados[0])
             else -> {
-                candidatos = encontrados.take(5)
+                candidatos = encontrados.take(15)
                 paso = Paso.ELEGIR_CLIENTE
                 val muchos = encontrados.size > 5
-                Respuesta("Encontré ${if (muchos) "muchos, te digo los primeros" else "varios"}: ${lista(candidatos.map { it.nombre })}. " +
-                    "¿Cuál es? Decime el número${if (muchos) ", o un nombre más completo" else ""}.")
+                Respuesta("Encontré ${if (muchos) "muchos, te digo los primeros" else "varios"}: ${lista(candidatos.take(5).map { it.nombre })}. " +
+                    "¿Cuál es? Decime el número o tocalo abajo${if (muchos) ", o decime un nombre más completo" else ""}.",
+                    opciones = candidatos.map { it.nombre.trimEnd('.') })
             }
         }
     }
@@ -153,8 +172,8 @@ class Conversacion(
             contacto = null
             return siguiente(Paso.MOTIVO, "Cliente ${c.nombre.trimEnd('.')}, no tiene contactos cargados. ")
         }
-        sugerido = contactos[0]; opcionesContacto = emptyList(); paso = Paso.CONTACTO
-        return Respuesta("Cliente ${c.nombre.trimEnd('.')}. ¿El contacto es ${sugerido!!.nombre}? Decime sí o el nombre de otro.")
+        paso = Paso.CONTACTO
+        return preguntar(Paso.CONTACTO).let { it.copy(texto = "Cliente ${c.nombre.trimEnd('.')}. " + it.texto) }
     }
 
     private fun esSi(t: String) = Regex("\\b(si|dale|ok|okey|confirmo|correcto|perfecto|exacto|ese|esa|crear|creala)\\b").containsMatchIn(t) &&
@@ -172,11 +191,13 @@ class Conversacion(
             enc.size == 1 -> contactoElegido(enc[0])
             enc.isEmpty() -> {
                 opcionesContacto = contactos.take(5)
-                Respuesta("No encontré ese contacto. Algunos son: ${lista(opcionesContacto.map { it.nombre })}. Decime el número o el nombre.")
+                opcionesContacto = contactos.take(30)
+                Respuesta("No encontré ese contacto. Algunos son: ${lista(opcionesContacto.take(5).map { it.nombre })}. Decime el número o el nombre.",
+                    opciones = opcionesContacto.map { it.nombre })
             }
             else -> {
                 opcionesContacto = enc.take(5)
-                Respuesta("Hay varios: ${lista(opcionesContacto.map { it.nombre })}. ¿Cuál?")
+                Respuesta("Hay varios: ${lista(opcionesContacto.map { it.nombre })}. ¿Cuál?", opciones = opcionesContacto.map { it.nombre })
             }
         }
     }
@@ -196,7 +217,7 @@ class Conversacion(
         modo = when {
             Regex("remot|conexion|a distancia").containsMatchIn(t) -> Modo.REMOTO
             Regex("presencial|en el cliente|fui|voy|visita").containsMatchIn(t) -> Modo.PRESENCIAL
-            else -> return Respuesta("No entendí. ¿Remoto o presencial?")
+            else -> return Respuesta("No entendí. ¿Remoto o presencial?", opciones = listOf("Remoto", "Presencial"))
         }
         return siguiente(Paso.HORARIO)
     }
@@ -223,7 +244,7 @@ class Conversacion(
         }
         if (corrigiendo || !actionSales.area().usaMateriales) { corrigiendo = false; return pedirConfirmacion() }   // materiales solo si el área los usa
         paso = Paso.MATERIALES
-        return Respuesta("¿Lleva materiales?")
+        return Respuesta("¿Lleva materiales?", opciones = siNo)
     }
 
     private suspend fun buscarMaterial(dicho: String): Respuesta {
@@ -240,8 +261,9 @@ class Conversacion(
             enc.isEmpty() -> { paso = Paso.MATERIAL; Respuesta("No encontré el material \"$q\". Decímelo de otra forma, o decí \"ninguno\".") }
             enc.size == 1 -> materialElegido(enc[0])
             else -> {
-                candidatosMat = enc.take(5); paso = Paso.ELEGIR_MATERIAL
-                Respuesta("Encontré: ${lista(candidatosMat.map { it.descripcion })}. ¿Cuál? Decime el número.")
+                candidatosMat = enc.take(15); paso = Paso.ELEGIR_MATERIAL
+                Respuesta("Encontré: ${lista(candidatosMat.take(5).map { it.descripcion })}. ¿Cuál? Decime el número o tocalo abajo.",
+                    opciones = candidatosMat.map { it.descripcion })
             }
         }
     }
@@ -259,7 +281,7 @@ class Conversacion(
             ?: t.split(" ").firstNotNullOfOrNull { numerosEnLetras[it] }?.toDouble()
         if (n == null || n <= 0) return Respuesta("No entendí la cantidad. Decime un número.")
         materiales.add(Material(articulo!!, n)); articulo = null; paso = Paso.OTRO_MATERIAL
-        return Respuesta("Anotado: ${cantidadTexto(n)} ${materiales.last().articulo.descripcion}. ¿Algún otro material?")
+        return Respuesta("Anotado: ${cantidadTexto(n)} ${materiales.last().articulo.descripcion}. ¿Algún otro material?", opciones = siNo)
     }
 
     private fun cantidadTexto(n: Double) = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString().replace('.', ',')
@@ -274,7 +296,8 @@ class Conversacion(
         val conContacto = contacto?.let { ", contacto ${it.nombre}" } ?: ""
         val mats = if (!actionSales.area().usaMateriales) "" else if (materiales.isEmpty()) ", sin materiales" else ", materiales: " + materiales.joinToString(", ") { "${cantidadTexto(it.cantidad)} ${it.articulo.descripcion}" }
         return Respuesta(
-            "Orden de servicio para ${cliente!!.nombre.trimEnd('.')}$conContacto, motivo: $motivo, ${modo!!.texto}, $cuando de ${fmt.format(inicio)} a ${fmt.format(fin)}$mats. ¿La creo?"
+            "Orden de servicio para ${cliente!!.nombre.trimEnd('.')}$conContacto, motivo: $motivo, ${modo!!.texto}, $cuando de ${fmt.format(inicio)} a ${fmt.format(fin)}$mats. ¿La creo?",
+            opciones = listOf("Sí, creala", "No, cambiar algo")
         )
     }
 
@@ -284,8 +307,13 @@ class Conversacion(
             paso = Paso.TERMINADO
             Respuesta("Listo, creé la orden de servicio número $numero.", escuchar = false)
         }
-        esNo(t) -> { paso = Paso.CORREGIR; Respuesta("¿Qué querés cambiar? Cliente, contacto, motivo, modo, horario o materiales. O decí \"cancelar\".") }
-        else -> Respuesta("¿La creo? Decime sí o no.")
+        esNo(t) -> {
+            paso = Paso.CORREGIR
+            camposCorregir = listOfNotNull("Cliente", "Contacto".takeIf { contactos.isNotEmpty() }, "Motivo", "Modo", "Horario",
+                "Materiales".takeIf { actionSales.area().usaMateriales }, "Cancelar")
+            Respuesta("¿Qué querés cambiar? Cliente, contacto, motivo, modo, horario o materiales. O decí \"cancelar\".", opciones = camposCorregir)
+        }
+        else -> Respuesta("¿La creo? Decime sí o no.", opciones = listOf("Sí, creala", "No, cambiar algo"))
     }
 
     private fun corregir(t: String): Respuesta {
@@ -296,10 +324,10 @@ class Conversacion(
             Regex("motivo|descrip|trabajo").containsMatchIn(t) -> Paso.MOTIVO
             Regex("modo|remot|presencial").containsMatchIn(t) -> Paso.MODO
             Regex("hora|horario|inicio|fin|tiempo").containsMatchIn(t) -> Paso.HORARIO
-            else -> return Respuesta("No entendí. ¿Cliente, contacto, motivo, modo, horario o materiales?")
+            else -> return Respuesta("No entendí. ¿Cliente, contacto, motivo, modo, horario o materiales?", opciones = camposCorregir)
         }
-        if (campo == Paso.MATERIALES) { materiales.clear(); paso = Paso.MATERIALES; return Respuesta("Borré los materiales. ¿Lleva materiales?") }
-        if (campo == Paso.CONTACTO && contactos.isEmpty()) return Respuesta("Ese cliente no tiene contactos. ¿Qué otra cosa querés cambiar?")
+        if (campo == Paso.MATERIALES) { materiales.clear(); paso = Paso.MATERIALES; return Respuesta("Borré los materiales. ¿Lleva materiales?", opciones = siNo) }
+        if (campo == Paso.CONTACTO && contactos.isEmpty()) return Respuesta("Ese cliente no tiene contactos. ¿Qué otra cosa querés cambiar?", opciones = camposCorregir)
         corrigiendo = true
         if (campo == Paso.CLIENTE) contacto = null
         return preguntar(campo)
@@ -309,13 +337,14 @@ class Conversacion(
         paso = p
         return when (p) {
             Paso.CONTACTO -> {
-                sugerido = contacto ?: contactos[0]; opcionesContacto = emptyList()
-                Respuesta("¿El contacto es ${sugerido!!.nombre}? Decime sí o el nombre de otro.")
+                sugerido = contacto ?: contactos[0]
+                opcionesContacto = (listOf(sugerido!!) + contactos.filter { it.id != sugerido!!.id }).take(30)
+                Respuesta("¿El contacto es ${sugerido!!.nombre}? Decime sí, el nombre de otro, o tocalo abajo.", opciones = opcionesContacto.map { it.nombre })
             }
             Paso.MOTIVO -> Respuesta(motivo?.let { "El motivo era: $it. Decime el nuevo motivo." } ?: "Decime el motivo de la orden.")
-            Paso.MODO -> Respuesta("¿Es remoto o presencial?")
+            Paso.MODO -> Respuesta("¿Es remoto o presencial?", opciones = listOf("Remoto", "Presencial"))
             Paso.HORARIO -> { dia = hoy(); Respuesta("¿Hora de inicio y de fin?") }
-            Paso.MATERIALES -> { materiales.clear(); Respuesta("¿Lleva materiales?") }
+            Paso.MATERIALES -> { materiales.clear(); Respuesta("¿Lleva materiales?", opciones = siNo) }
             Paso.MATERIAL -> Respuesta("¿Qué material?")
             else -> { paso = Paso.CLIENTE; Respuesta("¿A qué cliente?") }
         }
@@ -335,13 +364,13 @@ class Conversacion(
         }
         if (anterior == Paso.CONTACTO && contactos.isEmpty()) anterior = Paso.CLIENTE
         if (anterior == Paso.MATERIALES && !actionSales.area().usaMateriales) anterior = Paso.HORARIO
-        return Respuesta("Volvemos. " + preguntar(anterior).texto)
+        return preguntar(anterior).let { it.copy(texto = "Volvemos. " + it.texto) }
     }
 
     /** Pasa al paso siguiente; si se estaba corrigiendo algo y ya está todo, vuelve directo a la confirmación. */
     private suspend fun siguiente(p: Paso, prefijo: String = ""): Respuesta {
         val completo = cliente != null && (contacto != null || contactos.isEmpty()) && motivo != null && modo != null && inicio != null && fin != null
         if (corrigiendo && completo) { corrigiendo = false; return pedirConfirmacion() }
-        return Respuesta(prefijo + preguntar(p).texto)
+        return preguntar(p).let { it.copy(texto = prefijo + it.texto) }
     }
 }

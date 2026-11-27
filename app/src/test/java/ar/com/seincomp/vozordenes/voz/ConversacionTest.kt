@@ -50,6 +50,39 @@ class ConversacionTest {
         assertEquals(2.0, creada!!.materiales.single().cantidad, 0.0)
     }
 
+    @Test fun tocandoOpciones() = runBlocking {
+        var creada: OrdenServicio? = null
+        val falso = ActionSalesFalso()
+        val espia = object : ActionSalesClient by falso {
+            override suspend fun crearOrdenServicio(orden: OrdenServicio): String { creada = orden; return "1" }
+        }
+        val c = Conversacion(espia)
+        assertEquals(listOf("Orden de servicio"), c.iniciar().opciones)
+        c.elegir(0)
+        val clientes = c.procesar("gómez")
+        assertTrue(clientes.opciones.toString(), clientes.opciones.contains("Gómez Hermanos SRL"))
+        val contacto = c.elegir(clientes.opciones.indexOf("Gómez Hermanos SRL"))
+        assertEquals(listOf("María López", "Juan Pérez"), contacto.opciones)
+        assertTrue(c.elegir(1).texto.contains("Contacto Juan Pérez"))
+        assertEquals(listOf("Remoto", "Presencial"), c.procesar("revisar la red").opciones)
+        c.elegir(0)
+        assertEquals(listOf("Sí", "No"), c.procesar("de 9 a 10").opciones)
+        c.elegir(0)
+        val mats = c.procesar("cable")
+        assertTrue(mats.opciones.size >= 2)
+        assertTrue(c.elegir(1).texto.contains("¿Cuántos?"))
+        c.procesar("1")
+        val conf = c.elegir(1)
+        assertEquals(listOf("Sí, creala", "No, cambiar algo"), conf.opciones)
+        val campos = c.elegir(1).opciones
+        assertTrue(campos.contains("Materiales"))
+        c.elegir(campos.indexOf("Modo"))
+        assertTrue(c.elegir(1).texto.contains("presencial"))
+        c.elegir(0)
+        assertEquals(Modo.PRESENCIAL, creada!!.modo)
+        assertEquals("CABLE DE IMPRESORA", creada!!.materiales.single().articulo.descripcion)
+    }
+
     @Test fun clienteMalEntendido() = runBlocking {
         val c = Conversacion(ActionSalesFalso())
         c.iniciar(); c.procesar("orden de servicio")
