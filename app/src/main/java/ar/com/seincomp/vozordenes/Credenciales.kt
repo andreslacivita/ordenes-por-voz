@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-/** Guarda usuario y clave de Action Sales cifrados en el teléfono. */
+/** Guarda usuario y clave de Action Sales (y la clave de la IA) cifrados en el teléfono. */
 class Credenciales(context: Context) {
     private val prefs = EncryptedSharedPreferences.create(
         context,
@@ -21,5 +21,11 @@ class Credenciales(context: Context) {
     fun guardar(usuario: String, clave: String) =
         prefs.edit().putString("usuario", usuario).putString("clave", clave).apply()
 
-    fun borrar() = prefs.edit().clear().apply()
+    /** Al cerrar sesión se borra el login de Action Sales; la clave de la IA queda. */
+    fun borrar() = prefs.edit().remove("usuario").remove("clave").apply()
+
+    /** Clave de Gemini (Google AI Studio) para que la IA entienda lo que decís. */
+    var claveIA: String?
+        get() = prefs.getString("clave_ia", null)?.takeIf { it.isNotBlank() }
+        set(v) { prefs.edit().putString("clave_ia", v?.trim()).apply() }
 }

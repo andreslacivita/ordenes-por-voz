@@ -19,6 +19,13 @@
             android:textSize="14sp" />
 
         <Button
+            android:id="@+id/ia"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Activar IA" />
+
+        <Button
             android:id="@+id/cerrarSesion"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"

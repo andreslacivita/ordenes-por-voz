@@ -1,6 +1,8 @@
 package ar.com.seincomp.vozordenes.voz
 
 import ar.com.seincomp.vozordenes.actionsales.ActionSalesClient
+import ar.com.seincomp.vozordenes.ia.Interpretacion
+import ar.com.seincomp.vozordenes.ia.Interprete
 import ar.com.seincomp.vozordenes.actionsales.Articulo
 import ar.com.seincomp.vozordenes.actionsales.Material
 import ar.com.seincomp.vozordenes.actionsales.Cliente
@@ -25,6 +27,8 @@ data class Respuesta(val texto: String, val escuchar: Boolean = true, val opcion
 class Conversacion(
     private val actionSales: ActionSalesClient,
     private val hoy: () -> LocalDate = { LocalDate.now(ZoneId.of("America/Argentina/Buenos_Aires")) },
+    /** IA que entiende lo dicho; si es null o falla, se usan las reglas fijas. */
+    private val interprete: () -> Interprete? = { null },
 ) {
     private enum class Paso { ACCION, CLIENTE, ELEGIR_CLIENTE, CONTACTO, MOTIVO, MODO, HORARIO, HORA_FIN, MATERIALES, MATERIAL, ELEGIR_MATERIAL, CANTIDAD, OTRO_MATERIAL, CONFIRMAR, CORREGIR, TERMINADO }
 
@@ -46,6 +50,18 @@ class Conversacion(
     private var articulo: Articulo? = null
     private var opcionesActuales: List<String> = emptyList()
     private var camposCorregir: List<String> = emptyList()
+    private var ultimaPregunta = ""
+    private var cantidadPendiente: Double? = null
+    /** Datos que dijo de una vez y todavía no se usaron (por ejemplo, tuvo que elegir entre varios clientes). */
+    private class Pendiente(val i: Interpretacion, val usados: MutableSet<String>, val mats: ArrayDeque<ar.com.seincomp.vozordenes.ia.MaterialDicho>)
+    private var pendiente: Pendiente? = null
+
+    /** true si la última respuesta la entendió la IA; false si se usaron las reglas. */
+    var usoIA = false
+        private set
+    /** Por qué no se pudo usar la IA la última vez (para mostrar en pantalla). */
+    var errorIA: String? = null
+        private set
 
     /** true mientras hay una orden a medio cargar. */
     val enCurso: Boolean get() = paso != Paso.ACCION && paso != Paso.TERMINADO
@@ -59,24 +75,123 @@ class Conversacion(
         paso = Paso.ACCION
         candidatos = emptyList(); cliente = null; contactos = emptyList(); sugerido = null; opcionesContacto = emptyList()
         contacto = null; motivo = null; modo = null; inicio = null; fin = null; corrigiendo = false
-        materiales.clear(); candidatosMat = emptyList(); articulo = null
+        materiales.clear(); candidatosMat = emptyList(); articulo = null; cantidadPendiente = null; pendiente = null
         dia = hoy()
         return recordar(Respuesta("¿Qué querés hacer?", opciones = listOf("Orden de servicio")))
     }
 
-    private fun recordar(r: Respuesta): Respuesta { opcionesActuales = r.opciones; return r }
+    private fun recordar(r: Respuesta): Respuesta { opcionesActuales = r.opciones; ultimaPregunta = r.texto; return r }
 
-    suspend fun procesar(dicho: String): Respuesta = recordar(procesarTexto(dicho))
+    suspend fun procesar(dicho: String): Respuesta {
+        usoIA = false
+        val ia = interprete()
+        if (ia != null) {
+            val entendido = try { ia.interpretar(ultimaPregunta, opcionesActuales, dicho) } catch (e: Exception) {
+                errorIA = e.message ?: e.javaClass.simpleName; null
+            }
+            if (entendido != null) {
+                errorIA = null; usoIA = true
+                val antes = pendiente; pendiente = null
+                var r = aplicar(entendido, dicho)
+                if (antes != null && !entendido.volver && !entendido.cancelar) r = continuar(antes, r)
+                return recordar(r)
+            }
+        }
+        return recordar(procesarTexto(dicho))
+    }
+
+    /**
+     * Carga en la orden lo que entendió la IA. Reusa los mismos pasos que las reglas
+     * (búsqueda de cliente, contacto, horarios…) pasándole a cada uno el dato ya limpio,
+     * así si dijo varios datos juntos avanza varios pasos de una.
+     */
+    private suspend fun aplicar(i: Interpretacion, dicho: String): Respuesta {
+        if (i.cancelar) return procesarTexto("cancelar")
+        if (i.volver) return volver()
+        val pasoInicial = paso
+        i.opcion?.let { n ->
+            if (n - 1 in opcionesActuales.indices) {
+                val r = when (paso) {
+                    Paso.ELEGIR_CLIENTE -> candidatos.getOrNull(n - 1)?.let { clienteElegido(it) }
+                    Paso.CONTACTO -> opcionesContacto.getOrNull(n - 1)?.let { contactoElegido(it) }
+                    Paso.ELEGIR_MATERIAL -> candidatosMat.getOrNull(n - 1)?.let { materialElegido(it) }
+                    else -> null
+                }
+                if (r != null) return seguir(i, r, pasoInicial) ?: r
+                if (paso !in listOf(Paso.CONFIRMAR, Paso.CORREGIR, Paso.MATERIALES, Paso.OTRO_MATERIAL, Paso.MODO))
+                    return procesarTexto(opcionesActuales[n - 1])
+            }
+        }
+        return seguir(i, null, pasoInicial) ?: procesarTexto(i.respuesta ?: dicho)
+    }
+
+    private suspend fun seguir(
+        i: Interpretacion, primera: Respuesta?, pasoInicial: Paso,
+        usados: MutableSet<String> = mutableSetOf(), mats: ArrayDeque<ar.com.seincomp.vozordenes.ia.MaterialDicho> = ArrayDeque(i.materiales),
+    ): Respuesta? {
+        fun usar(k: String) = usados.add(k)
+        var r = primera
+        // si quedó esperando una elección, se guardan los datos que faltan usar
+        fun guardar() { if (paso == Paso.ELEGIR_CLIENTE || paso == Paso.ELEGIR_MATERIAL || paso == Paso.CONTACTO || paso == Paso.CANTIDAD) pendiente = Pendiente(i, usados, mats) }
+        repeat(25) {
+            val antes = paso
+            val txt: String? = when (paso) {
+                Paso.ACCION -> "orden de servicio".takeIf { i.ordenServicio && usar("accion") }
+                Paso.CLIENTE -> i.cliente?.takeIf { usar("cliente") }
+                Paso.CONTACTO -> i.contacto?.takeIf { usar("contacto") }
+                Paso.MOTIVO -> i.motivo?.takeIf { usar("motivo") }
+                Paso.MODO -> i.modo?.takeIf { usar("modo") }
+                Paso.HORARIO -> {
+                    val ini = i.horaInicio; val fin = i.horaFin
+                    val dia = if (i.manana) " manana" else ""
+                    when {
+                        ini != null && fin != null && usar("horario") -> "de $ini a $fin$dia"
+                        ini != null && usar("horario") -> "a las $ini$dia"
+                        else -> null
+                    }
+                }
+                Paso.HORA_FIN -> i.horaFin?.takeIf { usar("fin") }
+                Paso.MATERIALES -> when {
+                    mats.isNotEmpty() && usar("lleva") -> "si"
+                    i.llevaMateriales != null && usar("lleva") -> if (i.llevaMateriales) "si" else "no"
+                    else -> null
+                }
+                Paso.MATERIAL -> mats.removeFirstOrNull()?.let { cantidadPendiente = it.cantidad; it.articulo }
+                Paso.CANTIDAD -> cantidadPendiente?.let { cantidadPendiente = null; if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() }
+                Paso.OTRO_MATERIAL -> when {
+                    mats.isNotEmpty() -> "si"
+                    "lleva" in usados && usar("otro") -> "no"
+                    i.llevaMateriales == false && usar("otro") -> "no"
+                    else -> null
+                }
+                // crear la orden o corregirla solo si respondió a esa pregunta, nunca de pasada
+                Paso.CONFIRMAR -> i.confirma?.takeIf { pasoInicial == Paso.CONFIRMAR && usar("confirma") }?.let { if (it) "sí" else "no" }
+                Paso.CORREGIR -> i.corregir?.takeIf { pasoInicial in listOf(Paso.CONFIRMAR, Paso.CORREGIR) && usar("corregir") }
+                else -> null
+            } ?: i.respuesta?.takeIf { paso == pasoInicial && r == null && usar("respuesta") }   // respuesta simple a la pregunta actual
+            if (txt == null) { guardar(); return r }
+            r = procesarTexto(txt)
+            if (paso == antes && paso != Paso.MATERIALES && paso != Paso.OTRO_MATERIAL) { guardar(); return r }   // no entendió ese dato: queda la pregunta
+        }
+        return r
+    }
 
     /** El usuario tocó la opción número [i] de la pantalla. */
     suspend fun elegir(i: Int): Respuesta = recordar(
-        when (paso) {
+        (when (paso) {
             Paso.ELEGIR_CLIENTE -> candidatos.getOrNull(i)?.let { clienteElegido(it) }
             Paso.CONTACTO -> opcionesContacto.getOrNull(i)?.let { contactoElegido(it) }
             Paso.ELEGIR_MATERIAL -> candidatosMat.getOrNull(i)?.let { materialElegido(it) }
             else -> null
-        } ?: procesarTexto(opcionesActuales.getOrElse(i) { "" })
+        } ?: procesarTexto(opcionesActuales.getOrElse(i) { "" })).let { r -> pendiente?.let { pendiente = null; continuar(it, r) } ?: r }
     )
+
+    /** Sigue cargando los datos que habían quedado pendientes. */
+    private suspend fun continuar(p: Pendiente, r: Respuesta): Respuesta {
+        if (paso == Paso.TERMINADO || paso == Paso.ACCION) return r
+        p.usados.add("respuesta")
+        return seguir(p.i, r, Paso.TERMINADO, p.usados, p.mats) ?: r
+    }
 
     private suspend fun procesarTexto(dicho: String): Respuesta {
         val t = Horarios.normalizar(dicho).replace(Regex("[^a-z0-9: ]"), " ").replace(Regex("\\s+"), " ").trim()

@@ -16,6 +16,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import ar.com.seincomp.vozordenes.databinding.ActivityMainBinding
+import ar.com.seincomp.vozordenes.ia.Gemini
 import ar.com.seincomp.vozordenes.voz.Conversacion
 import ar.com.seincomp.vozordenes.voz.Respuesta
 import kotlinx.coroutines.launch
@@ -25,7 +26,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
     private lateinit var tts: TextToSpeech
     private lateinit var reconocedor: SpeechRecognizer
-    private val conversacion by lazy { Conversacion(App.actionSales(this)) }
+    private val credencialesIA by lazy { Credenciales(this) }
+    private var gemini: Gemini? = null
+    private val conversacion by lazy {
+        Conversacion(App.actionSales(this), interprete = {
+            val clave = credencialesIA.claveIA
+            if (clave == null) null else gemini?.takeIf { it.clave == clave } ?: Gemini(clave).also { gemini = it }
+        })
+    }
+    private var avisoErrorIA = false
     private val español = Locale("es", "AR")
     private var escucharAlTerminar = false
 
@@ -64,6 +73,8 @@ class MainActivity : AppCompatActivity() {
             if (conFoco) { reconocedor.cancel(); tts.stop(); escucharAlTerminar = false }
         }
         b.saludo.text = "Conectado como ${credenciales.usuario}"
+        mostrarEstadoIA()
+        b.ia.setOnClickListener { pedirClaveIA() }
 
         tts = TextToSpeech(this) { estado ->
             if (estado == TextToSpeech.SUCCESS) { tts.language = español; tts.setSpeechRate(1.15f) }
@@ -143,7 +154,47 @@ class MainActivity : AppCompatActivity() {
                 Respuesta("Hubo un problema con Action Sales: ${e.message}. Probá de nuevo.")
             }
             decir(respuesta)
+            // si la IA no anduvo (sin conexión, clave mala) se usaron las reglas: avisar una vez
+            val error = conversacion.errorIA
+            if (credencialesIA.claveIA != null && !conversacion.usoIA && error != null && !avisoErrorIA) {
+                avisoErrorIA = true
+                agregar("App", "(No pude usar la IA: $error. Sigo con las reglas de siempre.)")
+            }
+            if (conversacion.usoIA) avisoErrorIA = false
         }
+    }
+
+    private fun mostrarEstadoIA() {
+        b.ia.text = if (credencialesIA.claveIA != null) "IA activa" else "Activar IA"
+    }
+
+    /** Un solo paso: pegar la clave de Google AI Studio. */
+    private fun pedirClaveIA() {
+        val campo = android.widget.EditText(this).apply {
+            hint = "Pegá acá la clave (empieza con AIza…)"
+            setText(credencialesIA.claveIA.orEmpty())
+            isSingleLine = true
+        }
+        val marco = android.widget.FrameLayout(this).apply {
+            val m = (20 * resources.displayMetrics.density).toInt()
+            setPadding(m, m / 2, m, 0); addView(campo)
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("IA para entender lo que decís")
+            .setMessage("Usa Gemini de Google, que es gratis.\n\nSacá la clave en aistudio.google.com/apikey (botón \"Create API key\"), copiala y pegala abajo.\n\nSin clave la app sigue andando con las reglas de siempre.")
+            .setView(marco)
+            .setPositiveButton("Guardar") { _, _ ->
+                credencialesIA.claveIA = campo.text.toString().trim().ifEmpty { null }
+                avisoErrorIA = false; mostrarEstadoIA()
+                agregar("App", if (credencialesIA.claveIA != null) "IA activada. Ahora podés decir la orden entera de una vez." else "IA desactivada.")
+            }
+            .setNeutralButton("Abrir la página") { _, _ ->
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey")))
+            }
+            .setNegativeButton("Quitar clave") { _, _ ->
+                credencialesIA.claveIA = null; mostrarEstadoIA(); agregar("App", "IA desactivada.")
+            }
+            .show()
     }
 
     private fun empezar() {
