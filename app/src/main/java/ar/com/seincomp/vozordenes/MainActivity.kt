@@ -170,28 +170,37 @@ class MainActivity : AppCompatActivity() {
 
     /** Un solo paso: pegar la clave de Google AI Studio. */
     private fun pedirClaveIA() {
+        val d = resources.displayMetrics.density
         val campo = android.widget.EditText(this).apply {
-            hint = "Pegá acá la clave (empieza con AIza…)"
+            hint = "Pegá la clave acá"
             setText(credencialesIA.claveIA.orEmpty())
             isSingleLine = true
         }
-        val marco = android.widget.FrameLayout(this).apply {
-            val m = (20 * resources.displayMetrics.density).toInt()
-            setPadding(m, m / 2, m, 0); addView(campo)
+        val explicacion = android.widget.TextView(this).apply {
+            text = "Es gratis. Tocá \"Sacar clave\", después \"Create API key\", copiala y pegala acá abajo."
+            textSize = 15f
+        }
+        // todo dentro de un scroll, así en pantallas chicas se ven el cuadro y los botones
+        val marco = android.widget.ScrollView(this).apply {
+            addView(android.widget.LinearLayout(this@MainActivity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                val m = (20 * d).toInt()
+                setPadding(m, (8 * d).toInt(), m, 0)
+                addView(explicacion); addView(campo)
+            })
         }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle("IA para entender lo que decís")
-            .setMessage("Usa Gemini de Google, que es gratis.\n\nSacá la clave en aistudio.google.com/apikey (botón \"Create API key\"), copiala y pegala abajo.\n\nSin clave la app sigue andando con las reglas de siempre.")
+            .setTitle("Activar IA")
             .setView(marco)
             .setPositiveButton("Guardar") { _, _ ->
                 credencialesIA.claveIA = campo.text.toString().trim().ifEmpty { null }
                 avisoErrorIA = false; mostrarEstadoIA()
                 agregar("App", if (credencialesIA.claveIA != null) "IA activada. Ahora podés decir la orden entera de una vez." else "IA desactivada.")
             }
-            .setNeutralButton("Abrir la página") { _, _ ->
+            .setNeutralButton("Sacar clave") { _, _ ->
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey")))
             }
-            .setNegativeButton("Quitar clave") { _, _ ->
+            .setNegativeButton("Quitar") { _, _ ->
                 credencialesIA.claveIA = null; mostrarEstadoIA(); agregar("App", "IA desactivada.")
             }
             .show()
