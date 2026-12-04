@@ -24,22 +24,42 @@ class Gemini(
     @Volatile private var conEsquema = true
     @Volatile private var pensarPoco = true   // que no "piense" de más: responde mucho más rápido
 
+    @Volatile private var candidatos: List<String>? = null
+
     override suspend fun interpretar(pregunta: String, opciones: List<String>, dicho: String): Interpretacion =
         withContext(Dispatchers.IO) {
-            val m = modelo ?: elegirModelo().also { modelo = it }
+            val lista = candidatos ?: listarModelos().also { candidatos = it }
+            // primero el que anduvo la última vez, después los demás
+            val orden = (listOfNotNull(modelo) + lista).distinct().take(4)
+            var ultimo: Exception? = null
+            for (m in orden) {
+                try {
+                    return@withContext pedirAjustando(m, pregunta, opciones, dicho).also { modelo = m }
+                } catch (e: ErrorGemini) {
+                    ultimo = e
+                    // saturado, límite, error del servidor o modelo inexistente: probar el siguiente modelo
+                    if (e.codigo !in listOf(404, 429, 500, 503, 504)) throw e
+                } catch (e: java.io.IOException) {
+                    ultimo = e   // timeout o corte: probar el siguiente modelo
+                }
+            }
+            throw ultimo ?: ErrorGemini(0, "no hay modelos disponibles")
+        }
+
+    /** Si el modelo rechaza el pedido (400), reintenta sin "pensar poco" y después sin esquema. */
+    private fun pedirAjustando(m: String, pregunta: String, opciones: List<String>, dicho: String): Interpretacion {
+        while (true) {
             try {
-                pedir(m, pregunta, opciones, dicho)
+                return pedir(m, pregunta, opciones, dicho)
             } catch (e: ErrorGemini) {
                 when {
-                    // algunos modelos no aceptan el esquema: se pide JSON sin esquema
-                    e.codigo == 400 && pensarPoco -> { pensarPoco = false; interpretar(pregunta, opciones, dicho) }
-                    e.codigo == 400 && conEsquema -> { conEsquema = false; pedir(m, pregunta, opciones, dicho) }
-                    // el modelo ya no existe: elegir otro de la lista
-                    e.codigo == 404 -> { val otro = elegirModelo(evitar = m); modelo = otro; pedir(otro, pregunta, opciones, dicho) }
+                    e.codigo == 400 && pensarPoco -> pensarPoco = false
+                    e.codigo == 400 && conEsquema -> conEsquema = false
                     else -> throw e
                 }
             }
         }
+    }
 
     class ErrorGemini(val codigo: Int, mensaje: String) : Exception(mensaje)
 
@@ -49,13 +69,14 @@ class Gemini(
             400 -> if (msj.contains("API key", true)) "la clave no es válida" else msj
             403 -> "la clave no tiene permiso ($msj)"
             429 -> "se pasó el límite gratis por ahora, probá en un rato ($msj)"
+            503 -> "los modelos de Google están saturados en este momento, probá en un rato"
             else -> msj
         }
         return ErrorGemini(codigo, "error $codigo: $claro")
     }
 
-    /** Pide la lista de modelos de la clave y elige un Flash actual que sirva para generar texto. */
-    private fun elegirModelo(evitar: String? = null): String {
+    /** Pide la lista de modelos de la clave y los ordena: Flash más nuevo primero, después Flash-Lite y el resto. */
+    private fun listarModelos(): List<String> {
         val req = Request.Builder().url("$base/models?pageSize=1000").header("x-goog-api-key", clave).build()
         val nombres = http.newCall(req).execute().use { r ->
             val txt = r.body?.string().orEmpty()
@@ -64,13 +85,17 @@ class Gemini(
             (0 until a.length()).map { a.getJSONObject(it) }
                 .filter { m -> m.optJSONArray("supportedGenerationMethods")?.let { g -> (0 until g.length()).any { g.getString(it) == "generateContent" } } == true }
                 .map { it.getString("name").removePrefix("models/") }
-        }.filter { it != evitar }
-        if (modeloPreferido in nombres) return modeloPreferido
-        val raros = Regex("lite|tts|image|audio|live|embedding|thinking|exp|preview|learnlm|robotics|computer")
+        }.filter { it.startsWith("gemini") && it.contains("flash") && !Regex("tts|image|audio|live|embedding|learnlm|robotics|computer").containsMatchIn(it) }
         fun version(n: String) = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(n)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-        return nombres.filter { it.startsWith("gemini") && it.contains("flash") && !raros.containsMatchIn(it) }.maxByOrNull { version(it) }
-            ?: nombres.filter { it.startsWith("gemini") && it.contains("flash") }.maxByOrNull { version(it) }
-            ?: throw ErrorGemini(404, "tu clave no tiene ningún modelo Gemini Flash disponible")
+        fun grupo(n: String) = when {
+            n == modeloPreferido -> 0
+            Regex("preview|exp").containsMatchIn(n) -> 3
+            n.contains("lite") -> 2
+            else -> 1
+        }
+        val orden = nombres.sortedWith(compareBy<String> { grupo(it) }.thenByDescending { version(it) })
+        if (orden.isEmpty()) throw ErrorGemini(404, "tu clave no tiene ningún modelo Gemini Flash disponible")
+        return orden
     }
 
     private fun pedir(modelo: String, pregunta: String, opciones: List<String>, dicho: String): Interpretacion {
