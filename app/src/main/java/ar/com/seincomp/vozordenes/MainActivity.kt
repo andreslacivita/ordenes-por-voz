@@ -205,12 +205,20 @@ class MainActivity : AppCompatActivity() {
                 // probamos la clave en el momento para que se vea si anda
                 b.ia.text = "Probando IA…"; b.ia.isEnabled = false
                 lifecycleScope.launch {
+                    val g = Gemini(clave)
                     val error = try {
-                        Gemini(clave).interpretar("¿Qué querés hacer?", listOf("Orden de servicio"), "cargar una orden de servicio"); null
+                        g.interpretar("¿Qué querés hacer?", listOf("Orden de servicio"), "cargar una orden de servicio"); null
                     } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
                     b.ia.isEnabled = true; mostrarEstadoIA()
-                    if (error == null) avisar("✅ IA activada y funcionando. Ahora podés decir la orden entera de una vez.")
-                    else avisar("❌ La clave se guardó pero la IA no respondió: $error. Revisá que la copiaste completa.")
+                    if (error == null) { gemini = g; avisar("✅ IA activada y funcionando (${g.modelo}). Ahora podés decir la orden entera de una vez.") }
+                    else {
+                        agregar("App", "❌ La IA no respondió: $error")
+                        com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("La IA no respondió")
+                            .setMessage(error)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             }
             .setNeutralButton("Sacar clave") { _, _ ->

@@ -53,6 +53,7 @@ Devolvé un JSON con los datos que surgen de su respuesta. Reglas:
 - corregir: si quiere cambiar un dato, cuál: cliente, contacto, motivo, modo, horario o materiales.
 - volver: true si pide volver al paso anterior. cancelar: true si quiere cancelar todo.
 - respuesta: la respuesta a la pregunta actual en forma corta y simple ("sí", "no", un nombre, "de 9:00 a 11:00").
+Devolvé solo el objeto JSON, con estas claves (las que correspondan): cancelar, volver, ordenServicio, opcion, cliente, contacto, motivo, modo, horaInicio, horaFin, manana, llevaMateriales, materiales (lista de {articulo, cantidad}), confirma, corregir, respuesta.
 """.trim()
 
     fun mensaje(pregunta: String, opciones: List<String>, dicho: String) = buildString {
