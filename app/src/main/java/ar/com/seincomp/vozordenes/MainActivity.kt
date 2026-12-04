@@ -72,7 +72,7 @@ class MainActivity : AppCompatActivity() {
         b.texto.setOnFocusChangeListener { _, conFoco ->
             if (conFoco) { reconocedor.cancel(); tts.stop(); escucharAlTerminar = false }
         }
-        b.saludo.text = "Conectado como ${credenciales.usuario}"
+        b.saludo.text = credenciales.usuario.orEmpty().substringBefore("@")
         mostrarEstadoIA()
         b.ia.setOnClickListener { pedirClaveIA() }
 
