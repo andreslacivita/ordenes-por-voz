@@ -164,6 +164,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun avisar(texto: String) {
+        agregar("App", texto)
+        android.widget.Toast.makeText(this, texto, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     private fun mostrarEstadoIA() {
         b.ia.text = if (credencialesIA.claveIA != null) "IA activa" else "Activar IA"
     }
@@ -195,13 +200,24 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Guardar") { _, _ ->
                 credencialesIA.claveIA = campo.text.toString().trim().ifEmpty { null }
                 avisoErrorIA = false; mostrarEstadoIA()
-                agregar("App", if (credencialesIA.claveIA != null) "IA activada. Ahora podés decir la orden entera de una vez." else "IA desactivada.")
+                val clave = credencialesIA.claveIA
+                if (clave == null) { avisar("IA desactivada."); return@setPositiveButton }
+                // probamos la clave en el momento para que se vea si anda
+                b.ia.text = "Probando IA…"; b.ia.isEnabled = false
+                lifecycleScope.launch {
+                    val error = try {
+                        Gemini(clave).interpretar("¿Qué querés hacer?", listOf("Orden de servicio"), "cargar una orden de servicio"); null
+                    } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
+                    b.ia.isEnabled = true; mostrarEstadoIA()
+                    if (error == null) avisar("✅ IA activada y funcionando. Ahora podés decir la orden entera de una vez.")
+                    else avisar("❌ La clave se guardó pero la IA no respondió: $error. Revisá que la copiaste completa.")
+                }
             }
             .setNeutralButton("Sacar clave") { _, _ ->
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey")))
             }
             .setNegativeButton("Quitar") { _, _ ->
-                credencialesIA.claveIA = null; mostrarEstadoIA(); agregar("App", "IA desactivada.")
+                credencialesIA.claveIA = null; mostrarEstadoIA(); avisar("IA desactivada.")
             }
             .show()
     }
