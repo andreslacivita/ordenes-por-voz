@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 class Gemini(
     val clave: String,
     private val modeloPreferido: String = "gemini-flash-latest",
-    private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build(),
+    private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build(),
     private val base: String = "https://generativelanguage.googleapis.com/v1beta",
 ) : Interprete {
 
@@ -22,6 +22,7 @@ class Gemini(
     @Volatile var modelo: String? = null
         private set
     @Volatile private var conEsquema = true
+    @Volatile private var pensarPoco = true   // que no "piense" de más: responde mucho más rápido
 
     override suspend fun interpretar(pregunta: String, opciones: List<String>, dicho: String): Interpretacion =
         withContext(Dispatchers.IO) {
@@ -31,6 +32,7 @@ class Gemini(
             } catch (e: ErrorGemini) {
                 when {
                     // algunos modelos no aceptan el esquema: se pide JSON sin esquema
+                    e.codigo == 400 && pensarPoco -> { pensarPoco = false; interpretar(pregunta, opciones, dicho) }
                     e.codigo == 400 && conEsquema -> { conEsquema = false; pedir(m, pregunta, opciones, dicho) }
                     // el modelo ya no existe: elegir otro de la lista
                     e.codigo == 404 -> { val otro = elegirModelo(evitar = m); modelo = otro; pedir(otro, pregunta, opciones, dicho) }
@@ -74,6 +76,9 @@ class Gemini(
     private fun pedir(modelo: String, pregunta: String, opciones: List<String>, dicho: String): Interpretacion {
             val config = JSONObject().put("temperature", 0).put("responseMimeType", "application/json")
             if (conEsquema) config.put("responseSchema", esquema())
+            if (pensarPoco) config.put("thinkingConfig",
+                if (Regex("gemini-2\\.").containsMatchIn(modelo)) JSONObject().put("thinkingBudget", 0)   // Gemini 2.x
+                else JSONObject().put("thinkingLevel", "minimal"))                                          // Gemini 3.x
             val cuerpo = JSONObject()
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", Instrucciones.sistema))))
                 .put("contents", JSONArray().put(JSONObject().put("role", "user")
